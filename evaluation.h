@@ -442,6 +442,13 @@ inline int captureGain(chess::Board& board, chess::Move move){
   return gain;
 }
 
+//Scales evaluations up with more non-pawn material (0 to 62 points), so the winning side prefers
+//to keep pieces on the board and the losing side prefers to trade them off.
+inline int scaleByMaterial(const chess::Board& board, int eval){
+  const int material = 3*popCount(board.knights | board.bishops) + 5*popCount(board.rooks) + 9*popCount(board.queens);
+  return int(eval * (Aurora::materialScaleBase.value + material) / Aurora::materialScaleDivisor.value);
+}
+
 template<int numHiddenNeurons>
 int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int ply = 0){
   SEARCH_STAT(qsearchNodes);
@@ -459,7 +466,7 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
     bestEval = qSearchMateScore;
   }
   else{
-    eval = nnue.evaluate(board.sideToMove);
+    eval = scaleByMaterial(board, nnue.evaluate(board.sideToMove));
     bestEval = eval;
 
     if(eval >= beta){

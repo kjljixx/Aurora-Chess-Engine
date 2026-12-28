@@ -102,6 +102,9 @@ inline Option deltaMargin("deltaMargin", 114, 0, 2000, 0, true);
 
 inline Option qSearchEvasionPlies("qSearchEvasionPlies", 4, 0, 10, 0, true);
 
+inline Option materialScaleBase("materialScaleBase", 200, 0, 10000, 0, true);
+inline Option materialScaleDivisor("materialScaleDivisor", 235, 1, 10000, 0, true);
+
 inline Option cpMultiplier("cpMultiplier", 555.544734, 50.0, 1000.0, 0, true);
 
 inline Option* getOption(const std::string& name){
