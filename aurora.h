@@ -90,6 +90,9 @@ inline Option bestMoveChangesExponent("bestMoveChangesExponent", 0.534415, 0, 16
 inline Option bestMoveChangesMultiplierMin("bestMoveChangesMultiplierMin", 0.359329, 0, 1024, 0, true);
 inline Option bestMoveChangesMultiplierMax("bestMoveChangesMultiplierMax", 1.953298, 0, 1024, 0, true);
 
+inline Option bestMoveDisagreeMultiplier("bestMoveDisagreeMultiplier", 1.4, 0, 16, 0, true);
+inline Option bestMoveAgreeMultiplier("bestMoveAgreeMultiplier", 0.95, 0, 16, 0, true);
+
 inline Option timeManagementMovesLeft("timeManagementMovesLeft", 31.927377, 1, 200, 0, true);
 inline Option timeManagementSoftFraction("timeManagementSoftFraction", 0.058031, 0, 1, 0, true);
 inline Option timeManagementHardFraction("timeManagementHardFraction", 0.089459, 0, 1, 0, true);

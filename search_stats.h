@@ -47,6 +47,8 @@ struct SearchStats{
   uint64_t backpropValueChanged = 0;
   uint64_t backpropVisitOnly = 0;
 
+  uint64_t tmDisputeChecks = 0;
+  uint64_t tmDisputed = 0;
   uint64_t rootQADisagree = 0;
   uint64_t rootQADisagreeChecks = 0;
 
@@ -169,7 +171,9 @@ struct SearchStats{
               << " visitOnly=" << backpropVisitOnly << "\n";
     std::cout << "info string searchstats root"
               << " qaDisagree=" << rootQADisagree
-              << " qaChecks=" << rootQADisagreeChecks << "\n";
+              << " qaChecks=" << rootQADisagreeChecks
+              << " tmDisputed=" << tmDisputed
+              << " tmDisputeChecks=" << tmDisputeChecks << "\n";
     std::cout << "info string searchstats branching"
               << " expandMean=" << expandBranchingMean
               << " expandSamples=" << expandBranchingCount

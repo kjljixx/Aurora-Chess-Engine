@@ -1039,6 +1039,14 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree,
       std::clamp(bestMoveChanges / expectedBestMoveChanges,
                 bestMoveChangesMultiplierMin,
                 bestMoveChangesMultiplierMax);
+
+    //The played move has the best average, so if another move has the best minimax value, the search has not settled yet
+    const bool isBestMoveDisputed = findBestAEdge(tree.root(), tree).edge.value != currBestMove.value;
+    SEARCH_STAT(tmDisputeChecks);
+    if(isBestMoveDisputed){SEARCH_STAT(tmDisputed);}
+    bestMoveChangesMultiplier *= isBestMoveDisputed
+      ? Aurora::bestMoveDisagreeMultiplier.value
+      : Aurora::bestMoveAgreeMultiplier.value;
     }
   }
 
