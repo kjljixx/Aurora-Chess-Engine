@@ -512,8 +512,11 @@ inline void expand(Tree& tree, Node* parent, chess::MoveList& moves){
   }
 }
 
+//If `update` is given, nnue is only brought up to date with the board when an evaluation is needed
 template<int numHiddenNeurons>
-float playout(Tree& tree,chess::Board& board, evaluation::NNUE<numHiddenNeurons>& nnue){
+float playout(Tree& tree,chess::Board& board, evaluation::NNUE<numHiddenNeurons>& nnue,
+              const typename evaluation::NNUE<numHiddenNeurons>::Accumulator* parentAccumulator = nullptr,
+              const evaluation::AccumulatorUpdate* update = nullptr){
   //First, check if position is terminal
   chess::gameStatus _gameStatus = chess::getGameStatus(board, chess::isLegalMoves(board));
   assert(-1<=_gameStatus && 2>=_gameStatus);
@@ -539,6 +542,7 @@ float playout(Tree& tree,chess::Board& board, evaluation::NNUE<numHiddenNeurons>
 
   //Next, do qSearch
   SEARCH_STAT(playoutEval);
+  if(update){nnue.applyUpdate(*parentAccumulator, *update, board);}
   float eval = evaluation::cpToVal(evaluation::evaluate(board, nnue));
 #ifdef DEV
   if(g_searchStats) g_searchStats->recordTtStore(entry->hash, entry->val, hashHi);
@@ -961,17 +965,16 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree,
         float currBestValue = 2;
 
         nnue.refreshAccumulator(board);
-        std::array<std::array<int16_t, evaluation::NNUEhiddenNeurons>, 2> currAccumulator = nnue.accumulator;
+        const evaluation::NNUE<evaluation::NNUEhiddenNeurons>::Accumulator currAccumulator = nnue.accumulator;
 
         for(int i=0; i<parentNode->children.size(); i++){
           currEdge = &parentNode->children[i];
 
+          const evaluation::AccumulatorUpdate update(board, currEdge->edge);
           chess::Board movedBoard = board;
+          chess::makeMove(movedBoard, currEdge->edge);
 
-          nnue.accumulator = currAccumulator;
-          nnue.updateAccumulator(movedBoard, currEdge->edge);
-
-          currEdge->value = playout(tree, movedBoard, nnue);
+          currEdge->value = playout(tree, movedBoard, nnue, &currAccumulator, &update);
           assert(-1<=currEdge->value && 1>=currEdge->value);
           
           currBestValue = std::min(currBestValue, currEdge->value);
