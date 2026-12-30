@@ -454,3 +454,46 @@ TEST(search, mark_subtree_toggles_and_counts) {
   ASSERT_FALSE(tree.getNode(c0Idx)->mark);
   ASSERT_FALSE(tree.getNode(c1Idx)->mark);
 }
+
+TEST(search, binary_history_deduplicates_and_resets) {
+  search::Tree tree;
+  search::binary::Features query{};
+  auto sample = query;
+  sample.bits[0] = 4095;
+  tree.history.learn(sample, 1, .45f);
+  ASSERT_TRUE(std::abs(tree.history.predict(query, 2) - .4f) < 1e-6f);
+  ASSERT_EQ(tree.history.matches, 1u);
+  ASSERT_EQ(tree.history.predict(query, 1), 0.f);
+  search::destroyTree(tree);
+  ASSERT_EQ(tree.history.predict(query, 2), 0.f);
+}
+
+TEST(search, binary_history_evicts_stale_records) {
+  search::binary::History history;
+  search::binary::Features first{};
+  auto other = first;
+  other.keys.fill(1);
+  history.learn(first, 1, .25f);
+  for(int i = 0; i < search::binary::capacity; ++i){
+    history.learn(other, i + 2, .5f);
+  }
+  ASSERT_EQ(history.predict(first, 0), 0.f);
+  ASSERT_TRUE(history.predict(other, 0) > .48f);
+  ASSERT_EQ(history.matches, 2u);
+}
+
+#if NNUE_HIDDEN == 1024
+TEST(search, binary_history_preserves_bit_order_and_side) {
+  evaluation::NNUE<1024> nnue(evaluation::nnueParameters);
+  nnue.accumulator = {};
+  nnue.accumulator[1][765] = 76;
+  nnue.accumulator[0][9] = 256;
+  nnue.accumulator[0][10] = -2;
+  auto features = search::binary::describe(nnue, 1);
+  ASSERT_EQ(features.bits[765 / 64], 1ULL << (765 % 64));
+  ASSERT_EQ(features.bits[16], 1ULL << 9);
+  ASSERT_EQ(features.keys[1], 2);
+  nnue.accumulator[1][765] = 75;
+  ASSERT_EQ(search::binary::describe(nnue, 1).keys[1], 0);
+}
+#endif

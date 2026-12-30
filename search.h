@@ -1,5 +1,5 @@
 #pragma once
-#include "evaluation.h"
+#include "binary_history.h"
 #include <algorithm>
 #include <fstream>
 #include <time.h>
@@ -71,6 +71,7 @@ struct TTEntry{
 };
 
 struct Tree{
+  binary::History history;
   std::vector<Node> tree;
   std::vector<TTEntry> TT;
   uint32_t rootIdx = UINT32_MAX;
@@ -327,6 +328,7 @@ inline void destroyTree(Tree& tree){
 #ifdef DEV
   tree.stats.destroyTreeEvents++;
 #endif
+  tree.history.clear();
   tree.TT.clear();
   tree.tree.clear();
   tree.rootIdx = UINT32_MAX;
@@ -539,7 +541,17 @@ float playout(Tree& tree,chess::Board& board, evaluation::NNUE<numHiddenNeurons>
 
   //Next, do qSearch
   SEARCH_STAT(playoutEval);
+  float correction = 0;
+  if constexpr(numHiddenNeurons == binary::width){
+    if(tree.history.inserted){
+      auto features = binary::describe(nnue, board.sideToMove);
+      correction = tree.history.predict(features, board.history[board.halfmoveClock]);
+    }
+  }
   float eval = evaluation::cpToVal(evaluation::evaluate(board, nnue));
+  if(std::abs(eval) < .99f){
+    eval = std::clamp(eval + correction, -.99f, .99f);
+  }
 #ifdef DEV
   if(g_searchStats) g_searchStats->recordTtStore(entry->hash, entry->val, hashHi);
 #endif
@@ -797,6 +809,7 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree,
 
   Node* currNode = tree.root();
   
+  std::vector<std::tuple<uint32_t, uint8_t, U64>> learningPath;
   //For Printing Search Info
   int lastNodeCheck = 1;
   std::chrono::duration<float> elapsed = std::chrono::duration<float>::zero();
@@ -992,7 +1005,31 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree,
         tree.root()->iters += 1;
 
         //Backpropagate best value
+        // Backpropagation consumes the path. Preserve only the prefix that needs training.
+        learningPath.clear();
+        if constexpr(evaluation::NNUEhiddenNeurons == binary::width){
+          for(size_t n = traversePath.size(); n > 0; --n){
+            auto [parent, index, hash] = traversePath[n - 1];
+            auto child = tree.getNode(tree.getNode(parent)->children[index].childIdx);
+            if(child->visits < binary::learnVisits && child->visits + visits >= binary::learnVisits){
+              learningPath.assign(traversePath.begin(), traversePath.begin() + n);
+              break;
+            }
+            if(child->visits >= binary::learnVisits) break;
+          }
+        }
         backpropagate(tree, -currBestValue, traversePath, visits, true, false, true);
+        if(!learningPath.empty()){
+          chess::Board sample = rootBoard;
+          for(auto [parent, index, hash] : learningPath){
+            const auto& edge = tree.getNode(parent)->children[index];
+            chess::makeMove(sample, edge.edge);
+            int now = tree.getNode(edge.childIdx)->visits;
+            if(now >= binary::learnVisits && now - visits < binary::learnVisits){
+              binary::learnPosition(tree.history, sample, nnue, edge.value, hash);
+            }
+          }
+        }
 #ifdef DEV
         SEARCH_STAT_ADD(visitWindowVisitsSum, visits);
         SEARCH_STAT(visitWindowIters);
@@ -1091,6 +1128,11 @@ inline void search(chess::Board& rootBoard, timeManagement tm, Tree& tree,
 #endif
 
   //Output the final result of the search
+  if(Aurora::outputLevel.value >= 2){
+    std::cout << "info string binary history capacity " << binary::capacity
+              << " learned " << tree.history.inserted << " queries " << tree.history.queries
+              << " matches " << tree.history.matches << "\n";
+  }
   printSearchInfo(tree, start, true);
   if(Aurora::outputLevel.value >= 0){
     std::cout << "\nbestmove " << findBestAEdge(tree.root(), tree).edge.toStringRep() << std::endl; //std::endl to flush
