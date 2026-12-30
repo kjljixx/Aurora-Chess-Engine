@@ -71,8 +71,8 @@ inline Option timeManager("timeManager", 0, 0, 3, 1);
 
 inline Option moveOverhead("Move Overhead", 50, 0, 10000, 1);
 
-inline Option rootExplorationFactor("rootExplorationFactor", 0.026950, 0.001, 1024, 0, true);
-inline Option explorationFactor("explorationFactor", 0.014080, 0.001, 1024, 0, true);
+inline Option rootExplorationFactor("rootExplorationFactor", 0.036652, 0.001, 1024, 0, true);
+inline Option explorationFactor("explorationFactor", 0.019149, 0.001, 1024, 0, true);
 inline Option valChangedMinWeight("valChangedMinWeight", 0.101793, 0.001, 1024, 0, true);
 inline Option valSameMinWeight("valSameMinWeight", 0.005596, 0.001, 1024, 0, true);
 
