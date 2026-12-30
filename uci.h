@@ -251,17 +251,15 @@ inline void go(std::istringstream& input, chess::Board board, std::chrono::stead
 
     ourTime -= int(Aurora::moveOverhead.value);
 
-    int movesLeft = Aurora::timeManagementMovesLeft.value;
-    int allocatedTime = std::max(1, int(std::min(
-      Aurora::timeManagementSoftFraction.value*(ourTime + ourInc*movesLeft),
-      float(std::max(ourTime, 1))
-    )));
-    tm.limit = useNodeTime ? 30000.0*allocatedTime/1000.0 : allocatedTime/1000.0;
-    allocatedTime = std::max(1, int(std::min(
-      Aurora::timeManagementHardFraction.value*(ourTime + ourInc*movesLeft),
-      float(std::max(ourTime, 1))
-    )));
-    tm.hardLimit = useNodeTime ? 30000.0*allocatedTime/1000.0 : allocatedTime/1000.0;
+    const int movesLeft = Aurora::timeManagementMovesLeft.value;
+    const int availableMs = std::max(ourTime, 1);
+    const int softMs = std::clamp(
+      int(Aurora::timeManagementSoftFraction.value * (ourTime + ourInc * movesLeft)),
+      1, availableMs
+    );
+    const double unitsPerSecond = useNodeTime ? 30000.0 : 1.0;
+    tm.limit = unitsPerSecond * softMs / 1000.0;
+    tm.hardLimit = unitsPerSecond * availableMs / 1000.0;
     search::search(board, tm, tree, start);
   }
   rootBoard = board;
