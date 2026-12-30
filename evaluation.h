@@ -100,9 +100,69 @@ inline const NNUEparameters<NNUEhiddenNeurons>* const nnueParameters = reinterpr
                                                            const NNUEparameters<NNUEhiddenNeurons>*
                                                                            >(gnetworkDataData);
 
+//Feature rows that a move adds and removes for each perspective, computed from the pre-move board
+//so that the accumulator only has to be touched if the position is actually evaluated.
+struct AccumulatorUpdate{
+  int added[2][2];
+  int removed[2][2];
+  int numAdded = 0;
+  int numRemoved = 0;
+  //A king that lands in a different bucket moves every feature of its own perspective to another
+  //weight block, so that perspective has to be rebuilt from the moved board. -1 if there is none.
+  int refreshPerspective = -1;
+
+  AccumulatorUpdate(chess::Board& board, chess::Move move){
+    const uint8_t startSquare = move.getStartSquare();
+    const uint8_t endSquare = move.getEndSquare();
+    const chess::MoveFlags moveFlags = move.getMoveFlags();
+    const bool isBlack = board.sideToMove == chess::BLACK;
+    const int colorOffset = isBlack ? 6 : 0;
+    const int movingPiece = board.mailbox[0][startSquare];
+    const int bucketOffset[2] = {768*inputBucketFor(board, 0), 768*inputBucketFor(board, 1)};
+
+    auto featureRow = [&](int perspective, int piece, uint8_t square){
+      return perspective == 0
+        ? bucketOffset[0]+64*(piece-1)+square
+        : bucketOffset[1]+64*(switchPieceColor[piece]-1)+(square^56);
+    };
+    auto add = [&](int piece, uint8_t square){
+      for(int p=0; p<2; p++){added[p][numAdded] = featureRow(p, piece, square);}
+      numAdded++;
+    };
+    auto remove = [&](int piece, uint8_t square){
+      for(int p=0; p<2; p++){removed[p][numRemoved] = featureRow(p, piece, square);}
+      numRemoved++;
+    };
+
+    remove(movingPiece, startSquare);
+    add(moveFlags == chess::PROMOTION ? move.getPromotionPiece()+colorOffset : movingPiece, endSquare);
+
+    if(moveFlags == chess::ENPASSANT){
+      const uint8_t theirPawnSquare = isBlack ? endSquare+8 : endSquare-8;
+      remove(board.mailbox[0][theirPawnSquare], theirPawnSquare);
+    }
+    else if(moveFlags == chess::CASTLE){
+      const uint8_t firstRankSquare = isBlack ? 56 : 0;
+      const bool isQueenside = squareIndexToFile(endSquare) == 2;
+      remove(chess::ROOK+colorOffset, firstRankSquare+(isQueenside ? 0 : 7));
+      add(chess::ROOK+colorOffset, firstRankSquare+(isQueenside ? 3 : 5));
+    }
+    else if(board.mailbox[0][endSquare] != 0){
+      remove(board.mailbox[0][endSquare], endSquare);
+    }
+
+    if(NNUEinputBuckets > 1 && movingPiece == chess::KING+colorOffset){
+      const uint8_t flip = isBlack ? 56 : 0;
+      if(inputBucketLayout[startSquare^flip] != inputBucketLayout[endSquare^flip]){refreshPerspective = isBlack ? 1 : 0;}
+    }
+  }
+};
+
 template<int numHiddenNeurons>
 struct NNUE{
-  alignas(SIMD::Alignment) std::array<std::array<int16_t, numHiddenNeurons>, 2> accumulator = {{{{0}}}};
+  using Accumulator = std::array<std::array<int16_t, numHiddenNeurons>, 2>;
+
+  alignas(SIMD::Alignment) Accumulator accumulator = {{{{0}}}};
   const NNUEparameters<numHiddenNeurons>* parameters;
 
   NNUE(const NNUEparameters<numHiddenNeurons>* parameters) : parameters(parameters) {}
@@ -142,209 +202,58 @@ struct NNUE{
     return (unsquared * 400) / (255 * 64) + 13;
   }
 
-  //Row offset into hiddenLayerWeights for each perspective. Always derived from the board it is
-  //about to be used against, never carried across positions: the search explores siblings by
-  //restoring a saved copy of `accumulator` alone (see search.h and qSearch), so any bucket state
-  //kept beside it would belong to whatever line was walked last.
-  int bucketOffset[2] = {0, 0};
-  //Set when a king crossed a bucket boundary, which makes every feature of that perspective
-  //move to a different weight block: incremental updates are meaningless, so they are skipped
-  //and the accumulator is rebuilt once the move has been applied.
-  bool needsRefresh = false;
-
-  void refreshAccumulator(chess::Board& board){
-    bucketOffset[0] = 768*inputBucketFor(board, 0);
-    bucketOffset[1] = 768*inputBucketFor(board, 1);
-
-    for(int i=0; i<numHiddenNeurons; i++){
-      accumulator[0][i] = parameters->hiddenLayerBiases[i];
-      accumulator[1][i] = parameters->hiddenLayerBiases[i];
-    }
+  void refreshPerspective(chess::Board& board, int perspective){
+    const int bucketOffset = 768*inputBucketFor(board, perspective);
+    auto& acc = accumulator[perspective];
+    acc = parameters->hiddenLayerBiases;
 
     for(int square=0; square<64; square++){
-      if(board.mailbox[0][square]!=0){
-        int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
-                                   bucketOffset[1]+64*(switchPieceColor[board.mailbox[0][square]]-1)+(square^56)};
-        for(int i=0; i<numHiddenNeurons; i++){
-          accumulator[0][i] += parameters->hiddenLayerWeights[currFeatureIndex[0]][i];
-          accumulator[1][i] += parameters->hiddenLayerWeights[currFeatureIndex[1]][i];
-        }
+      const uint8_t piece = board.mailbox[perspective][square];
+      if(piece != 0){
+        const auto& weights = parameters->hiddenLayerWeights[bucketOffset+64*(piece-1)+square];
+        for(int i=0; i<numHiddenNeurons; i++){acc[i] += weights[i];}
       }
     }
   }
 
-  void updateSingleFeature(chess::Board& board, uint8_t square, chess::Pieces newPieceType,
-                           chess::Colors newPieceColor = chess::WHITE){
-    //The whole accumulator is about to be rebuilt against a different weight block, so there
-    //is nothing worth updating in place.
-    if(needsRefresh){return;}
+  void refreshAccumulator(chess::Board& board){
+    refreshPerspective(board, 0);
+    refreshPerspective(board, 1);
+  }
 
-    uint8_t squareFromBlackPerspective = square^56;
-
-    int newPiece = (newPieceColor == chess::WHITE) || (newPieceType == chess::null) ? newPieceType : newPieceType+6;
-
-    int currFeatureIndex[2] = {bucketOffset[0]+64*(board.mailbox[0][square]-1)+square,
-                               bucketOffset[1]+64*(board.mailbox[1][squareFromBlackPerspective]-1)+squareFromBlackPerspective};
-    int newFeatureIndex[2] = {bucketOffset[0]+64*(newPiece-1)+square,
-                              bucketOffset[1]+64*(switchPieceColor[newPiece]-1)+squareFromBlackPerspective};
-
-    if(board.mailbox[0][square] != 0){
-      for(int i=0; i<numHiddenNeurons; i++){
-        accumulator[0][i] -= parameters->hiddenLayerWeights[currFeatureIndex[0]][i];
-        accumulator[1][i] -= parameters->hiddenLayerWeights[currFeatureIndex[1]][i];
+  //Writes the accumulator for `movedBoard`, given the parent position's accumulator and the update
+  //computed from the parent position. `parent` must not alias this object's accumulator.
+  void applyUpdate(const Accumulator& parent, const AccumulatorUpdate& update, chess::Board& movedBoard){
+    for(int perspective=0; perspective<2; perspective++){
+      if(perspective == update.refreshPerspective){
+        refreshPerspective(movedBoard, perspective);
+        continue;
       }
-    }
-    if(newPieceType != chess::null){
-      for(int i=0; i<numHiddenNeurons; i++){
-        accumulator[0][i] += parameters->hiddenLayerWeights[newFeatureIndex[0]][i];
-        accumulator[1][i] += parameters->hiddenLayerWeights[newFeatureIndex[1]][i];
+      const auto& weights = parameters->hiddenLayerWeights;
+      const int16_t* const from = parent[perspective].data();
+      int16_t* const __restrict to = accumulator[perspective].data();
+      const int16_t* const add0 = weights[update.added[perspective][0]].data();
+      const int16_t* const sub0 = weights[update.removed[perspective][0]].data();
+
+      if(update.numRemoved == 1){
+        for(int i=0; i<numHiddenNeurons; i++){to[i] = from[i] + add0[i] - sub0[i];}
+        continue;
       }
+      const int16_t* const sub1 = weights[update.removed[perspective][1]].data();
+      if(update.numAdded == 1){
+        for(int i=0; i<numHiddenNeurons; i++){to[i] = from[i] + add0[i] - sub0[i] - sub1[i];}
+        continue;
+      }
+      const int16_t* const add1 = weights[update.added[perspective][1]].data();
+      for(int i=0; i<numHiddenNeurons; i++){to[i] = from[i] + add0[i] + add1[i] - sub0[i] - sub1[i];}
     }
   }
 
   void updateAccumulator(chess::Board& board, chess::Move move){
-    U64 newHash = 0ULL;
-    if(board.hashed){
-      newHash = zobrist::updateHash(board, move);
-    }
-
-    board.halfmoveClock++;
-    const uint8_t startSquare = move.getStartSquare();
-    const uint8_t endSquare = move.getEndSquare();
-    const chess::Pieces movingPiece = board.findPiece(startSquare);
-    const chess::MoveFlags moveFlags = move.getMoveFlags();
-
-    //`board` is still the pre-move position the incoming accumulator was built against, so this
-    //recovers the right weight block even when the caller restored a sibling's accumulator.
-    bucketOffset[0] = 768*inputBucketFor(board, 0);
-    bucketOffset[1] = 768*inputBucketFor(board, 1);
-
-    //A king that lands in a different bucket re-points every feature of its own perspective at
-    //another weight block. Detect it before the board changes, then rebuild below rather than
-    //updating in place. Castling moves the king too, and is covered by the same test.
-    if(NNUEinputBuckets > 1 && movingPiece == chess::KING){
-      const int perspective = board.sideToMove == chess::WHITE ? 0 : 1;
-      const uint8_t from = perspective == 0 ? startSquare : uint8_t(startSquare^56);
-      const uint8_t to = perspective == 0 ? endSquare : uint8_t(endSquare^56);
-      if(inputBucketLayout[from] != inputBucketLayout[to]){needsRefresh = true;}
-    }
-
-    updateSingleFeature(board, startSquare, chess::null);
-    board.mailbox[0][startSquare] = 0; board.mailbox[1][startSquare^56] = 0;
-    board.unsetColors((1ULL << startSquare), board.sideToMove);
-    board.unsetPieces(movingPiece, (1ULL << startSquare));
-
-    if(moveFlags == chess::ENPASSANT){
-      U64 theirPawnSquare = 0ULL;
-      if(board.sideToMove == chess::WHITE){theirPawnSquare = (1ULL << endSquare) >> 8;}
-      else{theirPawnSquare = (1ULL << endSquare) << 8;}
-
-      uint8_t theirPawnSq = bitscanForward(theirPawnSquare);
-
-      updateSingleFeature(board, theirPawnSq, chess::null);
-      board.mailbox[0][theirPawnSq] = 0; board.mailbox[1][theirPawnSq^56] = 0;
-      board.unsetColors(theirPawnSquare, chess::Colors(!board.sideToMove));
-      board.unsetPieces(chess::PAWN, theirPawnSquare);
-    }
-    else{
-      if(board.getTheirPieces() & (1ULL << endSquare)){
-        board.halfmoveClock = 0;
-        board.startHistoryIndex = 0;
-
-        updateSingleFeature(board, endSquare, chess::null);
-        board.mailbox[0][endSquare] = 0; board.mailbox[1][endSquare^56] = 0;
-        board.unsetColors((1ULL << endSquare), chess::Colors(!board.sideToMove));
-        board.unsetPieces(chess::UNKNOWN, (1ULL << endSquare));
-      }
-    }
-
-    if(moveFlags == chess::CASTLE){
-      uint8_t rookStartSquare = 0;
-      uint8_t rookEndSquare = 0;
-      //Queenside Castling
-      if(squareIndexToFile(endSquare) == 2){
-        rookStartSquare = board.sideToMove*56;
-        rookEndSquare = 3+board.sideToMove*56;
-      }
-      //Kingside Castling
-      else{
-        rookStartSquare = 7+board.sideToMove*56;
-        rookEndSquare = 5+board.sideToMove*56;
-      }
-
-      updateSingleFeature(board, rookStartSquare, chess::null);
-      board.mailbox[0][rookStartSquare] = 0;
-      board.mailbox[1][rookStartSquare^56] = 0;
-      board.unsetColors(rookStartSquare, board.sideToMove);
-      board.unsetPieces(chess::ROOK, rookStartSquare);
-
-
-      updateSingleFeature(board, rookEndSquare, chess::ROOK, board.sideToMove);
-      board.mailbox[0][rookEndSquare] = board.sideToMove ? 10 : 4;
-      board.mailbox[1][rookEndSquare^56] = board.sideToMove ? 4 : 10;
-      board.setColors(rookEndSquare, board.sideToMove);
-      board.setPieces(chess::ROOK, rookEndSquare);
-    }
-
-    if(moveFlags == chess::PROMOTION){
-      updateSingleFeature(board, endSquare, move.getPromotionPiece(), board.sideToMove);
-      board.mailbox[0][endSquare] = board.sideToMove ? move.getPromotionPiece()+6 : move.getPromotionPiece();
-      board.mailbox[1][endSquare^56] = board.sideToMove ? move.getPromotionPiece() : move.getPromotionPiece()+6;
-      board.setPieces(move.getPromotionPiece(), (1ULL << endSquare));
-    }
-    else{
-      updateSingleFeature(board, endSquare, movingPiece, board.sideToMove);
-      board.mailbox[0][endSquare] = board.sideToMove ? movingPiece+6 : movingPiece;
-      board.mailbox[1][endSquare^56] = board.sideToMove ? movingPiece : movingPiece+6;
-      board.setPieces(movingPiece, (1ULL << endSquare));
-    }
-    board.setColors((1ULL << endSquare), board.sideToMove);
-
-    board.enPassant = 0ULL;
-    if(movingPiece == chess::PAWN){
-      board.halfmoveClock = 0;
-      board.startHistoryIndex = 0;
-      board.enPassant = 0ULL;
-
-      //double pawn push by white
-      if((1ULL << endSquare) == (1ULL << startSquare) << 16){
-        board.enPassant = (1ULL << startSquare) << 8;
-      }
-      //double pawn push by black
-      else if((1ULL << endSquare) == (1ULL << startSquare) >> 16){
-        board.enPassant = (1ULL << startSquare) >> 8;
-      }
-    }
-    //Remove castling rights if king moved
-    if(movingPiece == chess::KING){
-      if(board.sideToMove == chess::WHITE){
-        board.castlingRights &= ~(0x1 | 0x2);
-      }
-      else{
-        board.castlingRights &= ~(0x4 | 0x8);
-      }
-    }
-    //Remove castling rights if rook moved from starting square or if rook was captured
-    if((startSquare == 0 && movingPiece == chess::ROOK) || endSquare == 0){board.castlingRights &= ~0x2;}
-    if((startSquare == 7 && movingPiece == chess::ROOK) || endSquare == 7){board.castlingRights &= ~0x1;}
-    if((startSquare == 56 && movingPiece == chess::ROOK) || endSquare == 56){board.castlingRights &= ~0x8;}
-    if((startSquare == 63 && movingPiece == chess::ROOK) || endSquare == 63){board.castlingRights &= ~0x4;}
-    
-    board.occupied = board.white | board.black;
-    board.sideToMove = chess::Colors(!board.sideToMove);
-
-    //Board is fully updated now, so the rebuild picks up the king's new bucket.
-    if(needsRefresh){
-      needsRefresh = false;
-      refreshAccumulator(board);
-    }
-
-    if(board.hashed){
-      board.history[board.halfmoveClock] = newHash;
-    }
-    else{
-      board.history[board.halfmoveClock] = zobrist::getHash(board);
-    }
+    const Accumulator parent = accumulator;
+    const AccumulatorUpdate update(board, move);
+    chess::makeMove(board, move);
+    applyUpdate(parent, update, board);
   }
 };
 
@@ -478,7 +387,8 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
   int i=0;
   for(auto move : moves){orderValue[i] = mvvLva(board, move); i++;}
 
-  std::array<std::array<int16_t, numHiddenNeurons>, 2> currAccumulator = nnue.accumulator;
+  typename NNUE<numHiddenNeurons>::Accumulator currAccumulator; // NOLINT(cppcoreguidelines-pro-type-member-init)
+  bool isAccumulatorSaved = false;
 
   for(uint32_t i=0; i<moves.size(); i++){
     for(uint32_t j=i+1; j<moves.size(); j++) {
@@ -498,9 +408,14 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
       continue;
     }
 
+    if(!isAccumulatorSaved){
+      currAccumulator = nnue.accumulator;
+      isAccumulatorSaved = true;
+    }
+    const AccumulatorUpdate update(board, moves[i]);
     chess::Board movedBoard = board;
-    nnue.accumulator = currAccumulator;
-    nnue.updateAccumulator(movedBoard, moves[i]);
+    chess::makeMove(movedBoard, moves[i]);
+    nnue.applyUpdate(currAccumulator, update, movedBoard);
 
     eval = -qSearch(movedBoard, nnue, -beta, -alpha, ply+1);
     
