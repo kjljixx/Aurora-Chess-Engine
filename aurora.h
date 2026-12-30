@@ -100,6 +100,7 @@ inline Option lruPrunedVisitsEstimate("lruPrunedVisitsEstimate", 15.103414, 0, 1
 inline Option deltaMargin("deltaMargin", 114, 0, 2000, 0, true);
 
 inline Option qSearchEvasionPlies("qSearchEvasionPlies", 4, 0, 10, 0, true);
+inline Option qSearchMatePlies("qSearchMatePlies", 5, 0, 10, 0, true);
 
 inline Option cpMultiplier("cpMultiplier", 555.544734, 50.0, 1000.0, 0, true);
 

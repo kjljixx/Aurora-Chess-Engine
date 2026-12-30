@@ -351,6 +351,128 @@ inline int captureGain(chess::Board& board, chess::Move move){
   return gain;
 }
 
+//Attacks of whole sets of sliders at once: a flood fill with one lane per axis (file, rank, two diagonals).
+struct RayFill{
+  using Lanes = U64 __attribute__((vector_size(32)));
+  static constexpr Lanes one{8, 1, 9, 7}, two{16, 2, 18, 14}, four{32, 4, 36, 28};
+  static constexpr Lanes upMask{~0ULL, ~bitboards::fileA, ~bitboards::fileA, ~bitboards::fileH}, downMask{~0ULL, ~bitboards::fileH, ~bitboards::fileH, ~bitboards::fileA};
+  struct Attacks{U64 line, diag;};
+  Lanes up1, up2, up4, down1, down2, down4;
+
+  RayFill(U64 empty){
+    const Lanes e{empty, empty, empty, empty};
+    up1 = e & upMask; up2 = up1 & (up1 << one); up4 = up2 & (up2 << two);
+    down1 = e & downMask; down2 = down1 & (down1 >> one); down4 = down2 & (down2 >> two);
+  }
+  Attacks attacks(U64 lineSliders, U64 diagSliders) const{
+    Lanes up{lineSliders, lineSliders, diagSliders, diagSliders}, down = up;
+    up |= up1 & (up << one); up |= up2 & (up << two); up |= up4 & (up << four);
+    down |= down1 & (down >> one); down |= down2 & (down >> two); down |= down4 & (down >> four);
+    const Lanes all = ((up << one) & upMask) | ((down >> one) & downMask);
+    return {all[0] | all[1], all[2] | all[3]};
+  }
+};
+
+inline U64 pieceAttacks(chess::Pieces type, uint8_t sq, U64 occ){
+  using namespace lookupTables;
+  return type == chess::KNIGHT ? knightTable[sq] : type == chess::BISHOP ? getBishopAttacks(sq, occ) : type == chess::ROOK ? getRookAttacks(sq, occ) : getBishopAttacks(sq, occ) | getRookAttacks(sq, occ);
+}
+inline U64 knightSetAttacks(U64 n){
+  using namespace bitboards;
+  const U64 one = ((n << 1) & ~fileA) | ((n >> 1) & ~fileH), two = ((n << 2) & ~(fileA | fileB)) | ((n >> 2) & ~(fileG | fileH));
+  return (one << 16) | (one >> 16) | (two << 8) | (two >> 8);
+}
+inline U64 pawnSetAttacks(U64 p, chess::Colors color){
+  using namespace bitboards;
+  return color == chess::WHITE ? ((p << 7) & ~fileH) | ((p << 9) & ~fileA) : ((p >> 7) & ~fileA) | ((p >> 9) & ~fileH);
+}
+
+//Does moving our piece from -> to, a quiet direct check that is not a double pawn push, mate? Same answer as making the
+//move and generating replies, without copying the board.
+inline bool isQuietCheckMate(chess::Board& board, chess::Pieces type, uint8_t from, uint8_t to){
+  using namespace lookupTables;
+  const U64 toBb = 1ULL << to, change = toBb | (1ULL << from), theirs = board.getTheirPieces(), king = theirs & board.kings;
+  const U64 occ = board.occupied ^ change, ours = board.getOurPieces() ^ change, others = ours & ~toBb;
+  auto placed = [&](U64 set, bool isMover)->U64{return (others & set) | (isMover ? toBb : 0);};
+  const U64 diag = placed(board.bishops | board.queens, type == chess::BISHOP || type == chess::QUEEN), line = placed(board.rooks | board.queens, type == chess::ROOK || type == chess::QUEEN);
+  const U64 knights = placed(board.knights, type == chess::KNIGHT), pawns = placed(board.pawns, type == chess::PAWN);
+  const U64 theirDiag = theirs & (board.bishops | board.queens), theirLine = theirs & (board.rooks | board.queens), theirKnights = theirs & board.knights, theirPawns = theirs & board.pawns;
+  const uint8_t ksq = bitscanForward(king), ourKsq = bitscanForward(ours & board.kings);
+  const U64 kingDiag = getBishopAttacks(ksq, occ), kingLine = getRookAttacks(ksq, occ);
+
+  //Capture or block, unless a discovered second check leaves only king moves
+  if(!(((kingDiag & diag) | (kingLine & line)) & others)){
+    const bool slider = type != chess::KNIGHT && type != chess::PAWN;
+    const U64 between = !slider ? 0 : kingLine & toBb ? kingLine & getRookAttacks(to, occ) : kingDiag & getBishopAttacks(to, occ);
+    U64 defenders = pawnAttackTable[board.sideToMove][to] & theirPawns;
+    for(U64 target = toBb | between; target;){
+      const uint8_t sq = popLsb(target);
+      defenders |= (knightTable[sq] & theirKnights) | (getBishopAttacks(sq, occ) & theirDiag) | (getRookAttacks(sq, occ) & theirLine);
+    }
+    const bool white = board.sideToMove == chess::WHITE;
+    const U64 onePush = white ? between << 8 : between >> 8, viaEmpty = onePush & ~occ;
+    defenders |= theirPawns & (onePush | (white ? (viaEmpty & bitboards::rank6) << 8 : (viaEmpty & bitboards::rank3) >> 8));
+    if(defenders){
+      U64 pinned = 0;
+      for(U64 p = getBishopAttacks(ksq, occ ^ (kingDiag & theirs)) & diag & ~kingDiag; p;){pinned |= getBishopAttacks(popLsb(p), occ) & kingDiag & theirs;}
+      for(U64 p = getRookAttacks(ksq, occ ^ (kingLine & theirs)) & line & ~kingLine; p;){pinned |= getRookAttacks(popLsb(p), occ) & kingLine & theirs;}
+      if(defenders & ~pinned){return false;}
+    }
+  }
+
+  for(U64 step = kingTable[ksq] & ~theirs & ~kingTable[ourKsq] & ~pawnSetAttacks(pawns, board.sideToMove); step;){
+    const uint8_t sq = popLsb(step);
+    if(!((knightTable[sq] & knights) | (getBishopAttacks(sq, occ ^ king) & diag) | (getRookAttacks(sq, occ ^ king) & line))){return false;}
+  }
+  //Our own king must not be left in check
+  return !((getBishopAttacks(ourKsq, occ) & theirDiag) | (getRookAttacks(ourKsq, occ) & theirLine) | (knightTable[ourKsq] & theirKnights) | (pawnAttackTable[board.sideToMove][ourKsq] & theirPawns));
+}
+
+//Is there a quiet, direct check by a piece or pawn that mates at once? Discovered checks are not tried.
+inline bool quietMateInOne(chess::Board& board){
+  using namespace lookupTables;
+  const U64 ours = board.getOurPieces(), theirs = board.getTheirPieces(), king = theirs & board.kings, occ = board.occupied, empty = ~occ, pawns = ours & board.pawns;
+  const uint8_t ksq = bitscanForward(king);
+  const bool white = board.sideToMove == chess::WHITE;
+  const U64 pieces[4] = {ours & board.knights, ours & board.bishops, ours & board.rooks, ours & board.queens};
+
+  //We are to move, so none of our pieces attacks their king and these rays already run as if it were not there
+  const RayFill fill(empty);
+  const RayFill::Attacks minor = fill.attacks(pieces[2], pieces[1]), queen = fill.attacks(pieces[3], pieces[3]), check = fill.attacks(king, king);
+  const U64 knightTo = knightSetAttacks(pieces[0]), queenTo = queen.line | queen.diag;
+  U64 checks[4] = {knightTo & knightTable[ksq] & empty, minor.diag & check.diag & empty, minor.line & check.line & empty, queenTo & (check.line | check.diag) & empty};
+  const U64 onePush = (white ? pawns << 8 : pawns >> 8) & empty, twoPush = (white ? (onePush & bitboards::rank3) << 8 : (onePush & bitboards::rank6) >> 8) & empty;
+  U64 pawnChecks = (onePush | twoPush) & pawnAttackTable[!board.sideToMove][ksq] & ~(bitboards::rank1 | bitboards::rank8);
+  const U64 escapes = kingTable[ksq] & ~theirs & ~(knightTo | minor.line | minor.diag | queenTo | pawnSetAttacks(pawns, board.sideToMove) | kingTable[bitscanForward(ours & board.kings)]);
+  //A queen covers at most five king moves, other pieces fewer
+  if(!(checks[0] | checks[1] | checks[2] | checks[3] | pawnChecks) | (popCount(escapes) > 5)){return false;}
+
+  //The checking square must see every escape, at least on an empty board
+  for(U64 e = escapes; e;){
+    const uint8_t sq = popLsb(e);
+    const U64 diag = rays::rays[4][sq] | rays::rays[5][sq] | rays::rays[6][sq] | rays::rays[7][sq], line = rays::rays[0][sq] | rays::rays[1][sq] | rays::rays[2][sq] | rays::rays[3][sq];
+    checks[0] &= knightTable[sq]; checks[1] &= diag; checks[2] &= line; checks[3] &= diag | line; pawnChecks = 0;
+  }
+  for(int t=0; t<4; t++) for(U64 to = checks[t]; to;){
+    const chess::Pieces type = chess::Pieces(chess::KNIGHT+t); const uint8_t sq = popLsb(to);
+    for(U64 movers = pieceAttacks(type, sq, occ) & pieces[t]; movers;){
+      const uint8_t from = popLsb(movers);
+      if(escapes & ~pieceAttacks(type, sq, occ ^ king ^ (1ULL << from))){continue;}
+      if(isQuietCheckMate(board, type, from, sq)){return true;}
+    }
+  }
+  while(pawnChecks){
+    const int to = popLsb(pawnChecks), from = to + (white ? -8 : 8);
+    if(pawns & (1ULL << from)){if(isQuietCheckMate(board, chess::PAWN, from, to)){return true;} continue;}
+    //A double push can be taken en passant, so let the move generator decide
+    chess::Board next = board; chess::makeMove(next, chess::Move(from + (white ? -8 : 8), to));
+    if(chess::isLegalMoves(next)){continue;}
+    next.sideToMove = board.sideToMove;
+    if(next.squareUnderAttack(bitscanForward(ours & board.kings)) > 63){return true;}
+  }
+  return false;
+}
+
 template<int numHiddenNeurons>
 int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int beta, int ply = 0){
   SEARCH_STAT(qsearchNodes);
@@ -379,6 +501,11 @@ int qSearch(chess::Board& board, NNUE<numHiddenNeurons>& nnue, int alpha, int be
     standPat = eval;
 
     if(eval > alpha){alpha = eval;}
+
+    if(ply < Aurora::qSearchMatePlies.value && quietMateInOne(board)){
+      SEARCH_STAT(qsearchQuietMate);
+      return 100000;
+    }
   }
 
   chess::MoveList moves(board, !inCheck);

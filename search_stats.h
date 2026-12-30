@@ -68,6 +68,7 @@ struct SearchStats{
   uint64_t qsearchNodes = 0;
   uint64_t qsearchDeltaPrune = 0;
   uint64_t qsearchSeePrune = 0;
+  uint64_t qsearchQuietMate = 0;
   uint64_t qsearchBetaCut = 0;
   uint64_t qsearchMaxPly = 0;
   uint64_t pathDepth0_4 = 0;
@@ -191,6 +192,7 @@ struct SearchStats{
               << " nodes=" << qsearchNodes
               << " deltaPrune=" << qsearchDeltaPrune
               << " seePrune=" << qsearchSeePrune
+              << " quietMate=" << qsearchQuietMate
               << " betaCut=" << qsearchBetaCut
               << " maxPly=" << qsearchMaxPly << "\n";
     std::cout << "info string searchstats pathDepth"
