@@ -543,7 +543,8 @@ float playout(Tree& tree,chess::Board& board, evaluation::NNUE<numHiddenNeurons>
   //Next, do qSearch
   SEARCH_STAT(playoutEval);
   if(update){nnue.applyUpdate(*parentAccumulator, *update, board);}
-  float eval = evaluation::cpToVal(evaluation::evaluate(board, nnue));
+  //Fade towards a draw as the 50-move limit approaches, reaching half the evaluation at the limit
+  float eval = evaluation::cpToVal(evaluation::evaluate(board, nnue)) * (200 - board.halfmoveClock) / 200;
 #ifdef DEV
   if(g_searchStats) g_searchStats->recordTtStore(entry->hash, entry->val, hashHi);
 #endif
