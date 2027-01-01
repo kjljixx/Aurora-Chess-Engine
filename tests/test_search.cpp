@@ -35,6 +35,12 @@ TEST(search, move_lru_flag_ignored_by_equality) {
   ASSERT_TRUE((b.value & (1 << 15)) != 0);
 }
 
+TEST(search, cp_to_val_is_identical_on_every_platform) {
+  // Inputs where Apple's atanf is one bit below the correctly rounded result
+  ASSERT_TRUE(evaluation::cpToVal(34) == 0x1.3ec736p-5f);
+  ASSERT_TRUE(evaluation::cpToVal(169) == 0x1.81069p-3f);
+}
+
 TEST(search, find_best_q_picks_lowest_edge_value) {
   search::Tree tree;
   addRoot(tree);
