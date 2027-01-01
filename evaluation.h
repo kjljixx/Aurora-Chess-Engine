@@ -25,7 +25,9 @@ inline const int mg_value[6] = {42, 184, 207, 261, 642, 10000};
 inline const int eg_value[6] = {71, 242, 265, 538, 1067, 10000};
 
 inline float cpToVal(int cp){
-  return std::clamp(std::atan(cp/Aurora::cpMultiplier.value)/1.57079633, -1.0, 1.0);
+  //atanf differs in the last bit between platforms, which changes the bench. atan rounded to float does not
+  const float angle = std::atan(double(cp/Aurora::cpMultiplier.value));
+  return std::clamp(angle/1.57079633, -1.0, 1.0);
 }
 
 inline int valToCp(float val){
